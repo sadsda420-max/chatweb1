@@ -1,10 +1,12 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Header } from '@/components/chat/header'
+import { Textarea } from '@/components/ui/textarea'
+import { toast } from '@/hooks/use-toast'
 import Image from 'next/image'
 
 export default function ProfilePage() {
@@ -12,10 +14,13 @@ export default function ProfilePage() {
   const [profile, setProfile] = useState<any>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const [formData, setFormData] = useState({
     firstName: '',
     lastName: '',
     bio: '',
+    phone: '',
   })
 
   useEffect(() => {
@@ -42,6 +47,7 @@ export default function ProfilePage() {
           firstName: nameParts[0] || data.display_name || '',
           lastName: nameParts.slice(1).join(' ') || '',
           bio: data.bio || '',
+          phone: data.phone || '',
         })
       }
 
@@ -51,6 +57,74 @@ export default function ProfilePage() {
     loadProfile()
   }, [])
 
+  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file || !user) return
+
+    // Validate file type
+    if (!file.type.startsWith('image/')) {
+      toast({
+        title: 'Hata',
+        description: 'Lutfen bir resim dosyasi secin',
+        variant: 'destructive',
+      })
+      return
+    }
+
+    // Validate file size (max 2MB)
+    if (file.size > 2 * 1024 * 1024) {
+      toast({
+        title: 'Hata',
+        description: 'Dosya boyutu 2MB dan kucuk olmalidir',
+        variant: 'destructive',
+      })
+      return
+    }
+
+    setUploading(true)
+    try {
+      const supabase = createClient()
+      const fileExt = file.name.split('.').pop()
+      const fileName = `${user.id}-${Date.now()}.${fileExt}`
+      const filePath = `avatars/${fileName}`
+
+      // Upload to Supabase Storage
+      const { error: uploadError } = await supabase.storage
+        .from('avatars')
+        .upload(filePath, file, { upsert: true })
+
+      if (uploadError) throw uploadError
+
+      // Get public URL
+      const { data: { publicUrl } } = supabase.storage
+        .from('avatars')
+        .getPublicUrl(filePath)
+
+      // Update profile
+      const { error: updateError } = await supabase
+        .from('profiles')
+        .update({ avatar_url: publicUrl })
+        .eq('id', user.id)
+
+      if (updateError) throw updateError
+
+      setProfile({ ...profile, avatar_url: publicUrl })
+      toast({
+        title: 'Basarili',
+        description: 'Profil fotografi guncellendi',
+      })
+    } catch (error: any) {
+      console.error('Error uploading avatar:', error)
+      toast({
+        title: 'Hata',
+        description: error.message || 'Fotograf yuklenirken hata olustu',
+        variant: 'destructive',
+      })
+    } finally {
+      setUploading(false)
+    }
+  }
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!user) return
@@ -58,21 +132,35 @@ export default function ProfilePage() {
     setSaving(true)
     try {
       const supabase = createClient()
-      await supabase.from('profiles').update({
+      const { error } = await supabase.from('profiles').update({
         full_name: `${formData.firstName} ${formData.lastName}`.trim(),
         display_name: formData.firstName,
         bio: formData.bio,
+        phone: formData.phone,
         updated_at: new Date().toISOString(),
       }).eq('id', user.id)
 
+      if (error) throw error
+
       setProfile({
         ...profile,
-        first_name: formData.firstName,
-        last_name: formData.lastName,
+        full_name: `${formData.firstName} ${formData.lastName}`.trim(),
+        display_name: formData.firstName,
         bio: formData.bio,
+        phone: formData.phone,
       })
-    } catch (error) {
+
+      toast({
+        title: 'Basarili',
+        description: 'Profil bilgileri guncellendi',
+      })
+    } catch (error: any) {
       console.error('Error updating profile:', error)
+      toast({
+        title: 'Hata',
+        description: error.message || 'Profil guncellenirken hata olustu',
+        variant: 'destructive',
+      })
     } finally {
       setSaving(false)
     }
@@ -83,7 +171,7 @@ export default function ProfilePage() {
       <div className="min-h-screen flex flex-col">
         <Header />
         <div className="flex-1 flex items-center justify-center">
-          Yükleniyor...
+          Yukleniyor...
         </div>
       </div>
     )
@@ -100,7 +188,7 @@ export default function ProfilePage() {
             {/* Avatar */}
             <div className="mb-8">
               <h2 className="text-lg font-semibold text-foreground mb-4">
-                Profil Fotoğrafı
+                Profil Fotografi
               </h2>
               <div className="flex items-center gap-4">
                 {profile?.avatar_url ? (
@@ -118,7 +206,25 @@ export default function ProfilePage() {
                     </span>
                   </div>
                 )}
-                <Button variant="outline">Fotoğraf Yükle</Button>
+                <div>
+                  <input
+                    type="file"
+                    ref={fileInputRef}
+                    onChange={handleAvatarUpload}
+                    accept="image/*"
+                    className="hidden"
+                  />
+                  <Button
+                    variant="outline"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={uploading}
+                  >
+                    {uploading ? 'Yukleniyor...' : 'Fotograf Yukle'}
+                  </Button>
+                  <p className="text-xs text-muted-foreground mt-2">
+                    JPG, PNG veya GIF. Maks 2MB.
+                  </p>
+                </div>
               </div>
             </div>
 
@@ -135,7 +241,7 @@ export default function ProfilePage() {
                     onChange={(e) =>
                       setFormData({ ...formData, firstName: e.target.value })
                     }
-                    placeholder="Adınız"
+                    placeholder="Adiniz"
                   />
                 </div>
                 <div>
@@ -148,7 +254,7 @@ export default function ProfilePage() {
                     onChange={(e) =>
                       setFormData({ ...formData, lastName: e.target.value })
                     }
-                    placeholder="Soyadınız"
+                    placeholder="Soyadiniz"
                   />
                 </div>
               </div>
@@ -167,23 +273,69 @@ export default function ProfilePage() {
 
               <div>
                 <label className="block text-sm font-medium text-foreground mb-2">
+                  Telefon
+                </label>
+                <Input
+                  type="tel"
+                  value={formData.phone}
+                  onChange={(e) =>
+                    setFormData({ ...formData, phone: e.target.value })
+                  }
+                  placeholder="+90 5XX XXX XX XX"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-foreground mb-2">
                   Biyografi
                 </label>
-                <textarea
+                <Textarea
                   value={formData.bio}
                   onChange={(e) =>
                     setFormData({ ...formData, bio: e.target.value })
                   }
-                  placeholder="Kendinizi tanıtın..."
-                  className="w-full px-4 py-2 rounded-md border border-input bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                  placeholder="Kendinizi tanitin..."
                   rows={4}
                 />
               </div>
 
               <Button type="submit" disabled={saving}>
-                {saving ? 'Kaydediliyor...' : 'Değişiklikleri Kaydet'}
+                {saving ? 'Kaydediliyor...' : 'Degisiklikleri Kaydet'}
               </Button>
             </form>
+          </div>
+
+          {/* Account Info */}
+          <div className="bg-card border border-border rounded-lg p-8 mt-6">
+            <h2 className="text-lg font-semibold text-foreground mb-4">
+              Hesap Bilgileri
+            </h2>
+            <div className="space-y-3 text-sm">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Hesap Olusturulma</span>
+                <span className="text-foreground">
+                  {profile?.created_at 
+                    ? new Date(profile.created_at).toLocaleDateString('tr-TR')
+                    : '-'
+                  }
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Son Guncelleme</span>
+                <span className="text-foreground">
+                  {profile?.updated_at 
+                    ? new Date(profile.updated_at).toLocaleDateString('tr-TR')
+                    : '-'
+                  }
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Dogrulama Durumu</span>
+                <span className={profile?.is_verified ? 'text-green-500' : 'text-muted-foreground'}>
+                  {profile?.is_verified ? 'Dogrulanmis' : 'Dogrulanmamis'}
+                </span>
+              </div>
+            </div>
           </div>
         </div>
       </div>
